@@ -298,8 +298,10 @@ type clusterCache struct {
 
 	// syncWarnings accumulates per-sync, operator-facing warnings (e.g. skipped inaccessible (GVK,ns) pairs).
 	// Reset at the start of each sync; written concurrently by GVK goroutines, so guarded by syncWarningsLock.
-	syncWarnings     []string
-	syncWarningsLock sync.Mutex
+	syncWarnings []string
+	// syncWarningsDropped counts warnings suppressed by maxSyncWarnings this sync.
+	syncWarningsDropped int
+	syncWarningsLock    sync.Mutex
 }
 
 type clusterCacheSync struct {
@@ -717,6 +719,12 @@ func (c *clusterCache) startMissingWatches() error {
 				return nil
 			})
 			if err != nil {
+				// Drop the apisMeta entry we optimistically added above. Without this the
+				// GVK stays in the map with no watcher, so the `if _, ok := c.apisMeta[gk]`
+				// guard skips it on every subsequent call and it is never retried until the
+				// next full resync.
+				delete(c.apisMeta, api.GroupKind)
+				delete(namespacedResources, api.GroupKind)
 				return err
 			}
 		}
@@ -1124,9 +1132,19 @@ func (c *clusterCache) checkNamespacePermission(ctx context.Context, reviewInter
 	return resp != nil && resp.Status.Allowed, nil
 }
 
+// maxSyncWarnings bounds how many warnings are retained per sync. Warnings are
+// emitted once per (GVK, namespace) pair and joined into the cluster's
+// ConnectionState.Message, so on a namespace-scoped cluster with many namespaces
+// and many restricted kinds the unbounded message reaches hundreds of KB.
+const maxSyncWarnings = 50
+
 func (c *clusterCache) recordSyncWarning(msg string) {
 	c.syncWarningsLock.Lock()
 	defer c.syncWarningsLock.Unlock()
+	if len(c.syncWarnings) >= maxSyncWarnings {
+		c.syncWarningsDropped++
+		return
+	}
 	c.syncWarnings = append(c.syncWarnings, msg)
 }
 
@@ -1194,6 +1212,7 @@ func (c *clusterCache) sync() error {
 	c.parentUIDToChildren = make(map[types.UID]map[kube.ResourceKey]struct{})
 	c.syncWarningsLock.Lock()
 	c.syncWarnings = nil
+	c.syncWarningsDropped = 0
 	c.syncWarningsLock.Unlock()
 	config := c.config
 	version, err := c.kubectl.GetServerVersion(config)
@@ -1842,6 +1861,9 @@ func (c *clusterCache) GetClusterInfo() ClusterInfo {
 
 	c.syncWarningsLock.Lock()
 	warnings := append([]string(nil), c.syncWarnings...)
+	if c.syncWarningsDropped > 0 {
+		warnings = append(warnings, fmt.Sprintf("... and %d more", c.syncWarningsDropped))
+	}
 	c.syncWarningsLock.Unlock()
 
 	c.syncStatus.lock.Lock()
