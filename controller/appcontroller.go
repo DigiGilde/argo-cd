@@ -144,6 +144,7 @@ type ApplicationController struct {
 	projByNameCache               sync.Map
 	applicationNamespaces         []string
 	ignoreNormalizerOpts          normalizers.IgnoreNormalizerOpts
+	persistResourceHealth         bool
 
 	// dynamicClusterDistributionEnabled if disabled deploymentInformer is never initialized
 	dynamicClusterDistributionEnabled bool
@@ -219,6 +220,7 @@ func NewApplicationController(
 		applicationNamespaces:             applicationNamespaces,
 		dynamicClusterDistributionEnabled: dynamicClusterDistributionEnabled,
 		ignoreNormalizerOpts:              ignoreNormalizerOpts,
+		persistResourceHealth:             persistResourceHealth,
 		metricsClusterLabels:              metricsClusterLabels,
 	}
 	if hydratorEnabled {
@@ -1979,6 +1981,12 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
 					if err := ctrl.cache.SetAppResourcesTree(app.InstanceName(ctrl.namespace), tree); err != nil {
 						logCtx.WithError(err).Error("Failed to cache resources tree")
 						return processNext
+					}
+					// The tree just rebuilt reflects the cluster event that triggered this
+					// refresh; recompute status.health from the same live state so the
+					// persisted health does not trail the tree until the next full comparison.
+					if err := ctrl.setAppHealthFromClusterCache(app, destCluster, managedResources); err != nil {
+						logCtx.WithError(err).Warn("Failed to refresh app health from cluster cache; keeping last health status")
 					}
 				}
 
