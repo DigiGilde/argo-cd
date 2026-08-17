@@ -3171,7 +3171,7 @@ func TestNamespaceIndexerDoesNotSetConditions(t *testing.T) {
 		time.Minute, time.Hour, time.Second, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, nil, false, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 	)
 	require.NoError(t, err)
@@ -3240,7 +3240,7 @@ func TestNamespaceIndexerSetsConditionOnInvalidDestination(t *testing.T) {
 		time.Minute, time.Hour, time.Second, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, nil, false, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 	)
 	require.NoError(t, err)
@@ -3317,7 +3317,7 @@ func TestNamespaceIndexerDoesNotPatchDuringStartupRace(t *testing.T) {
 		time.Minute, time.Hour, time.Second, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, nil, false, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 	)
 	require.NoError(t, err)
@@ -3397,7 +3397,7 @@ func TestOrphanedIndexDoesNotQueryProjectDuringStartupRace(t *testing.T) {
 		time.Minute, time.Hour, time.Second, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, nil, false, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 	)
 	require.NoError(t, err)
@@ -3462,7 +3462,7 @@ func TestOrphanedIndexReturnsNamespaceWhenProjectHasOrphanedResources(t *testing
 		time.Minute, time.Hour, time.Second, time.Minute, nil, 0, 10*time.Second,
 		common.DefaultPortArgoCDMetrics, 0,
 		[]string{}, []string{}, []string{},
-		0, true, nil, nil, nil, false, false,
+		0, true, nil, nil, nil, false, false, false,
 		normalizers.IgnoreNormalizerOpts{}, testEnableEventList, false,
 	)
 	require.NoError(t, err)
