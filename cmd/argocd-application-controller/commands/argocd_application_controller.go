@@ -304,7 +304,11 @@ func NewCommand() *cobra.Command {
 	command.Flags().DurationVar(&workqueueRateLimit.MaxDelay, "wq-maxdelay-ns", time.Duration(env.ParseInt64FromEnv("WORKQUEUE_MAX_DELAY_NS", time.Second.Nanoseconds(), 1*time.Millisecond.Nanoseconds(), (24*time.Hour).Nanoseconds())), "Set Workqueue Per Item Rate Limiter Max Delay duration in nanoseconds, default 1000000000 (1s)")
 	command.Flags().Float64Var(&workqueueRateLimit.BackoffFactor, "wq-backoff-factor", env.ParseFloat64FromEnv("WORKQUEUE_BACKOFF_FACTOR", 1.5, 0, math.MaxFloat64), "Set Workqueue Per Item Rate Limiter Backoff Factor, default is 1.5")
 	command.Flags().BoolVar(&enableDynamicClusterDistribution, "dynamic-cluster-distribution-enabled", env.ParseBoolFromEnv(common.EnvEnableDynamicClusterDistribution, false), "Enables dynamic cluster distribution.")
-	command.Flags().BoolVar(&enableIncrementalNamespaceSync, "incremental-namespace-sync-enabled", env.ParseBoolFromEnv(common.EnvEnableIncrementalNamespaceSync, false), "Enables incremental namespace sync in cluster cache for performance optimization. Default (\"false\")")
+	// RIG: default aan. Bij ~47 namespaces in namespace-mode betekent elke project-
+	// aanmaak/verwijdering anders een volledige clustercache-resync van minuten waarin
+	// alle refreshes blokkeren. ARGOCD_ENABLE_INCREMENTAL_NAMESPACE_SYNC=false blijft
+	// de nooduitknop.
+	command.Flags().BoolVar(&enableIncrementalNamespaceSync, "incremental-namespace-sync-enabled", env.ParseBoolFromEnv(common.EnvEnableIncrementalNamespaceSync, true), "Enables incremental namespace sync in cluster cache for performance optimization. Default (\"true\")")
 	command.Flags().BoolVar(&serverSideDiff, "server-side-diff-enabled", env.ParseBoolFromEnv(common.EnvServerSideDiff, false), "Feature flag to enable ServerSide diff. Default (\"false\")")
 	command.Flags().DurationVar(&ignoreNormalizerOpts.JQExecutionTimeout, "ignore-normalizer-jq-execution-timeout-seconds", env.ParseDurationFromEnv("ARGOCD_IGNORE_NORMALIZER_JQ_TIMEOUT", 0*time.Second, 0, math.MaxInt64), "Set ignore normalizer JQ execution timeout")
 	// argocd k8s event logging flag
