@@ -3351,7 +3351,10 @@ func TestSync_SyncWarnings_ResetBetweenSyncs(t *testing.T) {
 	require.NotEmpty(t, cluster.GetClusterInfo().SyncWarnings, "first sync should record warnings for deleted-ns")
 
 	// Simulate namespace recovering / removed from the list — no 403 in sync 2.
+	// Under the lock: the watches of sync 1 are still running and read the namespaces.
+	cluster.lock.Lock()
 	cluster.namespaces = []string{"default"}
+	cluster.lock.Unlock()
 
 	// Sync 2: clean, no 403.
 	require.NoError(t, cluster.sync())
