@@ -51,7 +51,8 @@ RUN groupadd -g $ARGOCD_USER_ID argocd && \
     apt-get install --no-install-recommends -y \
     git tini ca-certificates gpg gpg-agent tzdata connect-proxy openssh-client && \
     apt-get clean && \
-    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /usr/share/doc/*
+    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* /usr/share/doc/* && \
+    rm -f /usr/bin/pebble
 
 COPY hack/gpg-wrapper.sh \
     hack/git-verify-wrapper.sh \
