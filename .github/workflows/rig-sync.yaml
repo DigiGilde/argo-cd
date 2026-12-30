@@ -1,0 +1,140 @@
+# Houdt de RIG-patchtak bij met upstream: elke ochtend kijken of er een nieuwe
+# patch-release van de release-lijn is, de patches daarop rebasen, en bij succes een image
+# bouwen. Loopt de rebase vast, dan komt er een issue in deze fork; dat oplossen blijft
+# handwerk (meestal go.mod, omdat upstream en patch 0008 allebei dependencies ophogen).
+name: rig-sync
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      line:
+        description: "Upstream release-lijn"
+        default: "3.5"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rig-sync
+  cancel-in-progress: false
+
+env:
+  LINE: ${{ inputs.line || vars.RIG_LINE || '3.5' }}
+  IMAGE: ${{ vars.RIG_IMAGE || 'ghcr.io/digigilde/argocd-rig' }}
+
+jobs:
+  rebase:
+    name: Rebase op de nieuwste upstream
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      build: ${{ steps.decide.outputs.build }}
+      branch: ${{ steps.rebase.outputs.branch }}
+      image_tag: ${{ steps.decide.outputs.image_tag }}
+      conflict: ${{ steps.rebase.outputs.conflict }}
+      base_tag: ${{ steps.rebase.outputs.base_tag }}
+      conflict_commit: ${{ steps.rebase.outputs.conflict_commit }}
+      conflict_files: ${{ steps.rebase.outputs.conflict_files }}
+    steps:
+      - name: Checkout CI-scripts
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: ci
+          persist-credentials: false
+
+      # De nieuwe tak bevat upstream-commits die .github/workflows wijzigen. Met het
+      # GITHUB_TOKEN weigert GitHub zo'n push; een deploy key met schrijfrecht mag het wel.
+      - name: Checkout fork met deploy key
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          path: src
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RIG_DEPLOY_KEY }}
+
+      - name: Rebase
+        id: rebase
+        working-directory: src
+        run: |
+          git config user.name "rig-sync"
+          git config user.email "rig-sync@users.noreply.github.com"
+          bash ../ci/scripts/rig-rebase.sh "$LINE"
+
+      - name: Log in bij ghcr.io
+        if: steps.rebase.outputs.conflict != 'true'
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Ook na een eerdere run die de tak wel pushte maar het image niet haalde: zolang er
+      # voor deze upstream-tag geen enkele -rigN bestaat, bouwen we -rig1.
+      - name: Moet er gebouwd worden?
+        id: decide
+        if: steps.rebase.outputs.conflict != 'true'
+        env:
+          BASE_TAG: ${{ steps.rebase.outputs.base_tag }}
+        run: |
+          TAGS="$(skopeo list-tags "docker://$IMAGE" 2>/dev/null | jq -r '.Tags[]' || true)"
+          if echo "$TAGS" | grep -qE "^${BASE_TAG//./\\.}-rig[0-9]+$"; then
+            echo "Er is al een image voor $BASE_TAG:"
+            echo "$TAGS" | grep -E "^${BASE_TAG//./\\.}-rig[0-9]+$"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nog geen image voor $BASE_TAG; ${BASE_TAG}-rig1 bouwen."
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "image_tag=${BASE_TAG}-rig1" >> "$GITHUB_OUTPUT"
+          fi
+
+  conflict:
+    name: Issue bij een vastgelopen rebase
+    needs: rebase
+    if: needs.rebase.outputs.conflict == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    steps:
+      - name: Issue openen of aanvullen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          BASE_TAG: ${{ needs.rebase.outputs.base_tag }}
+          COMMIT: ${{ needs.rebase.outputs.conflict_commit }}
+          FILES: ${{ needs.rebase.outputs.conflict_files }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="rig-sync: patches lopen vast op upstream $BASE_TAG"
+          BODY="$(cat <<EOF
+          De rebase van de RIG-patches op upstream \`$BASE_TAG\` loopt vast.
+
+          - Commit: \`$COMMIT\`
+          - Conflicterende bestanden: \`$FILES\`
+          - Run: $RUN_URL
+
+          Oplossen met de hand: zie "Een vastgelopen rebase oplossen" in de README op de tak \`rig-ci\`.
+          EOF
+          )"
+          EXISTING="$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number')"
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --body "Nog steeds vast: $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body "$BODY"
+          fi
+          exit 1
+
+  image:
+    name: Image
+    needs: rebase
+    if: needs.rebase.outputs.build == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/rig-image.yaml
+    with:
+      branch: ${{ needs.rebase.outputs.branch }}
+      image_tag: ${{ needs.rebase.outputs.image_tag }}

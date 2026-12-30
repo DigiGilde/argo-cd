@@ -1,0 +1,253 @@
+# Bouwt argocd-rig uit een patchtak: unit tests, een native build per architectuur, een
+# smoke test per architectuur, en pas daarna de tag op een multi-arch index.
+#
+# Handmatig: Actions → rig-image → Run workflow, met de tak en de image-tag. rig-sync roept
+# deze workflow aan na een geslaagde rebase op een nieuwe upstream-release.
+name: rig-image
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Patchtak, bijvoorbeeld rig/ns-sync-3.5.13"
+        required: true
+        type: string
+      image_tag:
+        description: "Image-tag, bijvoorbeeld v3.5.13-rig3 (een bestaande tag wordt niet overschreven)"
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      branch:
+        required: true
+        type: string
+      image_tag:
+        required: true
+        type: string
+    outputs:
+      digest:
+        description: "Digest van de multi-arch index"
+        value: ${{ jobs.publish.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ vars.RIG_IMAGE || 'ghcr.io/digigilde/argocd-rig' }}
+
+concurrency:
+  group: rig-image-${{ inputs.image_tag }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      base_tag: ${{ steps.base.outputs.base_tag }}
+      commit: ${{ steps.base.outputs.commit }}
+    steps:
+      - name: Checkout CI-scripts
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          path: ci
+          persist-credentials: false
+
+      - name: Checkout patchtak
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ inputs.branch }}
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Upstream-tag en commit bepalen
+        id: base
+        working-directory: src
+        env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          BASE_TAG="v${BRANCH#rig/ns-sync-}"
+          git fetch --quiet --no-tags https://github.com/argoproj/argo-cd.git "refs/tags/${BASE_TAG}:refs/tags/${BASE_TAG}"
+          git merge-base --is-ancestor "$BASE_TAG" HEAD || { echo "::error::$BRANCH staat niet op $BASE_TAG"; exit 1; }
+          echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "Patches op $BASE_TAG:"
+          git log --oneline "$BASE_TAG..HEAD"
+
+      - name: Log in bij ghcr.io
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tag mag nog niet bestaan
+        env:
+          TAG: ${{ inputs.image_tag }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "::error::$IMAGE:$TAG bestaat al. Kies een nieuwe -rigN; een tag die al draait overschrijven we niet."
+            exit 1
+          fi
+
+      - name: Go-versie uit de Dockerfile
+        id: go
+        working-directory: src
+        run: |
+          GO_VERSION="$(sed -nE 's#^FROM docker.io/library/golang:([0-9.]+)@.* AS builder#\1#p' Dockerfile)"
+          [ -n "$GO_VERSION" ] || { echo "::error::geen golang-builder in de Dockerfile"; exit 1; }
+          echo "version=$GO_VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache-dependency-path: |
+            src/go.sum
+            src/gitops-engine/go.sum
+
+      - name: Build en unit tests van de geraakte pakketten
+        working-directory: src
+        run: bash ../ci/scripts/rig-test.sh "${{ steps.base.outputs.base_tag }}"
+
+  build:
+    name: Build en smoke test (${{ matrix.arch }})
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout CI-scripts
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.sha }}
+          path: ci
+          persist-credentials: false
+
+      - name: Checkout patchtak
+        uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ needs.test.outputs.commit }}
+          path: src
+          persist-credentials: false
+
+      # De Go- en UI-build passen niet in de vrije ruimte van een standaardrunner.
+      - name: Schijfruimte vrijmaken
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Log in bij ghcr.io
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build datum
+        id: meta
+        run: echo "date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
+
+      # Push op digest, zonder tag: de tag komt pas op de index als beide architecturen
+      # hun smoke test hebben gehaald.
+      - name: Build en push op digest
+        id: build
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: src
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          sbom: false
+          build-args: |
+            GIT_TAG=${{ inputs.image_tag }}
+            GIT_COMMIT=${{ needs.test.outputs.commit }}
+            GIT_TREE_STATE=clean
+            BUILD_DATE=${{ steps.meta.outputs.date }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=argocd-rig-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=argocd-rig-${{ matrix.arch }}
+
+      - name: Smoke test
+        run: bash ci/scripts/rig-smoke.sh "$IMAGE@${{ steps.build.outputs.digest }}" "${{ inputs.image_tag }}"
+
+      - name: Digest bewaren
+        run: |
+          mkdir -p digests
+          echo "${{ steps.build.outputs.digest }}" > "digests/${{ matrix.arch }}"
+
+      - name: Digest uploaden
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}
+          retention-days: 1
+
+  publish:
+    name: Tag op de multi-arch index
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.index.outputs.digest }}
+    steps:
+      - name: Digests ophalen
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Setup Buildx
+        uses: docker/setup-buildx-action@d7f5e7f509e45cec5c76c4d5afdd7de93d0b3df5 # v4.1.0
+
+      - name: Log in bij ghcr.io
+        uses: docker/login-action@650006c6eb7dba73a995cc03b0b2d7f5ca915bee # v4.2.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Index maken en taggen
+        id: index
+        env:
+          TAG: ${{ inputs.image_tag }}
+          BRANCH: ${{ inputs.branch }}
+          COMMIT: ${{ needs.test.outputs.commit }}
+          BASE_TAG: ${{ needs.test.outputs.base_tag }}
+        run: |
+          AMD64="$(cat digests/amd64)"
+          ARM64="$(cat digests/arm64)"
+          docker buildx imagetools create -t "$IMAGE:$TAG" "$IMAGE@$AMD64" "$IMAGE@$ARM64"
+          DIGEST="$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | jq -r .digest)"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $IMAGE:$TAG"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| index | \`$DIGEST\` |"
+            echo "| linux/amd64 | \`$AMD64\` |"
+            echo "| linux/arm64 | \`$ARM64\` |"
+            echo "| bron | \`$BRANCH\` @ \`$COMMIT\` (op upstream $BASE_TAG) |"
+          } >> "$GITHUB_STEP_SUMMARY"
