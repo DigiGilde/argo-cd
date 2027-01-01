@@ -48,13 +48,23 @@ jobs:
           persist-credentials: false
 
       # De nieuwe tak bevat upstream-commits die .github/workflows wijzigen. Met het
-      # GITHUB_TOKEN weigert GitHub zo'n push; een deploy key met schrijfrecht mag het wel.
-      - name: Checkout fork met deploy key
+      # GITHUB_TOKEN weigert GitHub zo'n push; een fine-grained token met Workflows-recht
+      # mag het wel (deploy keys staan in de organisatie DigiGilde uit).
+      - name: Push-token aanwezig?
+        env:
+          RIG_PUSH_TOKEN: ${{ secrets.RIG_PUSH_TOKEN }}
+        run: |
+          if [ -z "$RIG_PUSH_TOKEN" ]; then
+            echo "::error::Secret RIG_PUSH_TOKEN ontbreekt; zie 'Instellingen van de fork' in de README."
+            exit 1
+          fi
+
+      - name: Checkout fork met push-token
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           path: src
           fetch-depth: 0
-          ssh-key: ${{ secrets.RIG_DEPLOY_KEY }}
+          token: ${{ secrets.RIG_PUSH_TOKEN }}
 
       - name: Rebase
         id: rebase

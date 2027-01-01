@@ -61,5 +61,5 @@ Sluit daarna het issue.
 
 ## Instellingen van de fork
 
-- Secret `RIG_DEPLOY_KEY`: de private key van de deploy key "rig-sync" (schrijfrecht). `rig-sync` pusht daarmee de nieuwe patchtak. Het `GITHUB_TOKEN` mag dat niet, omdat de tak upstream-wijzigingen in `.github/workflows` bevat.
+- Secret `RIG_PUSH_TOKEN`: een fine-grained personal access token, alleen voor `DigiGilde/argo-cd`, met de rechten Contents en Workflows op read/write. `rig-sync` pusht daarmee de nieuwe patchtak. Het `GITHUB_TOKEN` mag dat niet, omdat de tak upstream-wijzigingen in `.github/workflows` bevat, en deploy keys staan in de organisatie DigiGilde uit. Het token verloopt; vernieuw het op tijd, anders faalt `rig-sync` met een duidelijke melding.
 - Variabelen (optioneel): `RIG_LINE` (standaard `3.5`) en `RIG_IMAGE` (standaard `ghcr.io/digigilde/argocd-rig`).
